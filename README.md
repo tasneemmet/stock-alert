@@ -404,3 +404,7 @@ The same trigger was replayed repeatedly for one alert. Notifications stored for
 ## Notification Latency
 
 Single end-to-end sample: 109 ms from price publish to notification (target: under 1 second). This was measured without load.
+
+## Notification Latency
+
+Single end-to-end sample: 109 ms from price publish to notification (target: under 1 second). This was measured without load.
