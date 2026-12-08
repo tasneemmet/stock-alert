@@ -114,12 +114,44 @@ async function sendPendingNotifications() {
   }
 }
 
+async function handleMessage(msg) {
+  if (!msg) return;
+  if (!msg.message.alert_id) {
+    console.error(`Dropping invalid trigger ${msg.id} (no alert_id)`);
+    await redis.xAck(STREAM, GROUP, msg.id);
+    return;
+  }
+  try {
+    await processTrigger(msg.message);
+    await redis.xAck(STREAM, GROUP, msg.id);
+  } catch (err) {
+    // no ACK: the message stays pending and reclaimPending() retries it
+    console.error(`Trigger ${msg.id} failed, will retry:`, err.message);
+  }
+}
+
+// Re-process triggers that were delivered but never ACKed (crash/DB error).
+async function reclaimPending() {
+  let cursor = '0-0';
+  do {
+    const res = await redis.xAutoClaim(STREAM, GROUP, CONSUMER, 30000, cursor, { COUNT: 20 });
+    cursor = res.nextId;
+    for (const msg of res.messages) await handleMessage(msg);
+  } while (cursor !== '0-0');
+}
+
 async function consumeLoop() {
   await ensureGroup();
   console.log(`Notifier started. Listening on stream "${STREAM}"...`);
+  let lastReclaim = 0;
 
   while (true) {
     try {
+      if (Date.now() - lastReclaim > 10000) {
+        await reclaimPending();
+        lastReclaim = Date.now();
+      }
+
       const response = await redis.xReadGroup(
         GROUP,
         CONSUMER,
@@ -130,8 +162,7 @@ async function consumeLoop() {
       if (response && response.length > 0) {
         for (const streamItem of response) {
           for (const msg of streamItem.messages) {
-            await processTrigger(msg.message);
-            await redis.xAck(STREAM, GROUP, msg.id);
+            await handleMessage(msg);
           }
         }
       }
