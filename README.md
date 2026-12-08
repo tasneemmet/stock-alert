@@ -400,3 +400,7 @@ Alert created through the API (201), price 105 published for a target of 100, al
 ## T3: Replayed Trigger Events
 
 The same trigger was replayed repeatedly for one alert. Notifications stored for that alert: 1.
+
+## Notification Latency
+
+Single end-to-end sample: 109 ms from price publish to notification (target: under 1 second). This was measured without load.
