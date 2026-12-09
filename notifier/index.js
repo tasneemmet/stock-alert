@@ -12,16 +12,39 @@ const STREAM = process.env.TRIGGERS_STREAM || 'triggers';
 const GROUP = process.env.TRIGGERS_GROUP || 'notifier_group';
 const CONSUMER = process.env.TRIGGERS_CONSUMER || 'notifier_1';
 
-const redis = createClient({ url: REDIS_URL });
+const redis = createClient({
+  url: REDIS_URL,
+  socket: {
+    reconnectStrategy: (retries) => Math.min(retries * 200, 3000),
+  },
+});
+
+redis.on('error', (err) => {
+  console.warn('[REDIS WARN] Connection/socket error:', err.message);
+});
+
+redis.on('reconnecting', () => {
+  console.log('[REDIS] Reconnecting to Redis...');
+});
+
+redis.on('ready', () => {
+  console.log('[REDIS] Connected and ready.');
+});
+
 const pool = new Pool({ connectionString: DATABASE_URL });
 
 async function ensureGroup() {
-  try {
-    await redis.xGroupCreate(STREAM, GROUP, '0', { MKSTREAM: true });
-    console.log(`Created consumer group "${GROUP}" on stream "${STREAM}"`);
-  } catch (err) {
-    if (!String(err.message).includes('BUSYGROUP')) {
-      throw err;
+  while (true) {
+    try {
+      await redis.xGroupCreate(STREAM, GROUP, '0', { MKSTREAM: true });
+      console.log(`Created consumer group "${GROUP}" on stream "${STREAM}"`);
+      return;
+    } catch (err) {
+      if (String(err.message).includes('BUSYGROUP')) {
+        return;
+      }
+      console.warn('[REDIS WARN] Waiting for stream/group setup:', err.message);
+      await new Promise((r) => setTimeout(r, 1000));
     }
   }
 }
@@ -147,6 +170,11 @@ async function consumeLoop() {
 
   while (true) {
     try {
+      if (!redis.isOpen) {
+        await new Promise((r) => setTimeout(r, 1000));
+        continue;
+      }
+
       if (Date.now() - lastReclaim > 10000) {
         await reclaimPending();
         lastReclaim = Date.now();
@@ -169,7 +197,7 @@ async function consumeLoop() {
 
       await sendPendingNotifications();
     } catch (err) {
-      console.error('Error in notifier loop:', err);
+      console.error('Error in notifier loop:', err.message || err);
       await new Promise((r) => setTimeout(r, 1000));
     }
   }
