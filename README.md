@@ -568,3 +568,9 @@ The same trigger was replayed repeatedly for one alert. Notifications stored for
 ## Notification Latency
 
 Single end-to-end sample: 109 ms from price publish to notification (target: under 1 second). This was measured without load.
+## Kafka bonus (B3)
+
+The outbox rows are published to the Kafka topic `alerts.created` and a consumer writes them to Redis.
+The Kafka bridge was tested with one alert end to end.
+
+    docker compose -f docker-compose.yml -f docker-compose.kafka.yml up -d --scale outbox=0
