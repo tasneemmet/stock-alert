@@ -1,0 +1,59 @@
+# Kafka bonus (B3). Start with:
+#   docker compose -f docker-compose.yml -f docker-compose.kafka.yml up -d --scale outbox=0
+# The PHP outbox worker is scaled to 0 so only the Kafka producer reads the outbox.
+services:
+  kafka:
+    image: apache/kafka:3.9.0
+    container_name: alerts_kafka
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null 2>&1"]
+      interval: 10s
+      timeout: 10s
+      retries: 20
+    restart: unless-stopped
+
+  kafka-producer:
+    image: node:20-alpine
+    container_name: alerts_kafka_producer
+    working_dir: /app
+    volumes:
+      - ./kafka-bridge:/app
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-alerts_user}:${POSTGRES_PASSWORD:-alerts_pass}@postgres:5432/${POSTGRES_DB:-alerts_db}
+      KAFKA_BROKER: kafka:9092
+    command: sh -c "npm install --omit=dev && node producer.js"
+    depends_on:
+      kafka:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+
+  kafka-consumer:
+    image: node:20-alpine
+    container_name: alerts_kafka_consumer
+    working_dir: /app
+    volumes:
+      - ./kafka-bridge:/app
+    environment:
+      REDIS_URL: redis://redis:6379
+      KAFKA_BROKER: kafka:9092
+    command: sh -c "npm install --omit=dev && node consumer.js"
+    depends_on:
+      kafka:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
