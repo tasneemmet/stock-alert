@@ -1,3 +1,6 @@
+# Run everything:   docker compose up -d --build
+# Price simulator:  docker compose --profile loadtest up simulator
+# Dev only: APP_KEY below is a throwaway key for local use.
 services:
   postgres:
     image: postgres:16-alpine
@@ -40,25 +43,50 @@ services:
     working_dir: /app/api
     volumes:
       - ./:/app
-    environment:
+    environment: &laravel_env
       APP_ENV: local
+      APP_KEY: base64:3Ky020p8kJlTSCLtS21/8jmQkXY+fGiEbSKcYUtV2qY=
       DB_CONNECTION: pgsql
       DB_URL: postgres://${POSTGRES_USER:-alerts_user}:${POSTGRES_PASSWORD:-alerts_pass}@postgres:5432/${POSTGRES_DB:-alerts_db}
+      REDIS_CLIENT: predis
       REDIS_HOST: redis
-      REDIS_PORT: 6379
+      REDIS_URL: redis://redis:6379
+      REDIS_PORT: "6379"
       REDIS_PREFIX: ""
+      MATCH_MODE: zset
+      ALERTS_OUTBOX: "true"
     ports:
       - "8000:8000"
     command: >
       sh -c "
-      if [ ! -d vendor ] && [ -f composer.json ]; then composer install --no-interaction --prefer-dist; fi &&
-      php artisan migrate --force || true;
-      php artisan serve --host=0.0.0.0 --port=8000 &
-      php artisan outbox:work"
+      ([ -d vendor ] || composer install --no-interaction --prefer-dist) &&
+      php artisan migrate --force &&
+      php artisan alerts:warmup &&
+      php artisan serve --host=0.0.0.0 --port=8000 --no-reload"
+    healthcheck:
+      test: ["CMD-SHELL", "php -r 'exit(@fsockopen(\"127.0.0.1\", 8000) ? 0 : 1);'"]
+      interval: 5s
+      timeout: 5s
+      retries: 60
     depends_on:
       postgres:
         condition: service_healthy
       redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  outbox:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: alerts_outbox
+    working_dir: /app/api
+    volumes:
+      - ./:/app
+    environment: *laravel_env
+    command: php artisan outbox:work
+    depends_on:
+      api:
         condition: service_healthy
     restart: unless-stopped
 
@@ -67,24 +95,11 @@ services:
     container_name: alerts_engine
     working_dir: /app
     volumes:
-      - ./:/app
+      - ./price-engine:/app
     environment:
-      MATCH_MODE: ${MATCH_MODE:-zset}
       REDIS_URL: redis://redis:6379
-      DATABASE_URL: postgres://${POSTGRES_USER:-alerts_user}:${POSTGRES_PASSWORD:-alerts_pass}@postgres:5432/${POSTGRES_DB:-alerts_db}
-    command: >
-      sh -c "
-      if [ -f /app/price-engine/matching-engine.js ]; then
-        cd /app/price-engine && ( [ ! -f package.json ] || npm install --omit=dev ) && node matching-engine.js;
-      elif [ -f /app/engine/index.js ]; then
-        cd /app/engine && npm install --omit=dev && node index.js;
-      else
-        echo '[ENGINE] Waiting for engine script...';
-        sleep 3600;
-      fi"
+    command: sh -c "npm install --omit=dev && node matching-engine.js"
     depends_on:
-      postgres:
-        condition: service_healthy
       redis:
         condition: service_healthy
     restart: unless-stopped
@@ -94,36 +109,26 @@ services:
       context: ./notifier
     container_name: alerts_notifier
     environment:
-      MATCH_MODE: ${MATCH_MODE:-zset}
       REDIS_URL: redis://redis:6379
       DATABASE_URL: postgres://${POSTGRES_USER:-alerts_user}:${POSTGRES_PASSWORD:-alerts_pass}@postgres:5432/${POSTGRES_DB:-alerts_db}
       TRIGGERS_STREAM: triggers
       TRIGGERS_GROUP: notifier_group
       TRIGGERS_CONSUMER: notifier_1
     depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
+      api:
         condition: service_healthy
     restart: unless-stopped
 
+  # The simulator connects to 127.0.0.1:6379, so it shares Redis's network namespace.
   simulator:
     image: node:20-alpine
     container_name: alerts_simulator
     profiles: ["loadtest"]
+    network_mode: "service:redis"
     working_dir: /app
     volumes:
-      - ./:/app
-    environment:
-      REDIS_URL: redis://redis:6379
-      DATABASE_URL: postgres://${POSTGRES_USER:-alerts_user}:${POSTGRES_PASSWORD:-alerts_pass}@postgres:5432/${POSTGRES_DB:-alerts_db}
-    command: >
-      sh -c "
-      if [ -f /app/simulator/index.js ]; then
-        cd /app/simulator && ( [ ! -f package.json ] || npm install --omit=dev ) && node index.js;
-      else
-        echo '[SIMULATOR] Put simulator script in simulator/index.js and run with --profile loadtest';
-      fi"
+      - ./price-engine:/app
+    command: sh -c "npm install --omit=dev && node price-simulator.js"
     depends_on:
       redis:
         condition: service_healthy
