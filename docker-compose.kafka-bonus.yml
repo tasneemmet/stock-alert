@@ -1,0 +1,46 @@
+# Kafka bonus B1, B2, B4, B5. Use it through kafka-up.sh (it sets the right files and scaling).
+x-node: &node
+  image: node:20-alpine
+  working_dir: /app
+  volumes:
+    - ./kafka-bridge:/app
+
+services:
+  kafka-prices-bridge:
+    <<: *node
+    command: sh -c "[ -d node_modules/kafkajs ] || npm install --omit=dev; node prices-bridge.js"
+    environment:
+      REDIS_URL: redis://redis:6379
+      KAFKA_BROKER: kafka:9092
+    depends_on:
+      kafka:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  kafka-engine:
+    <<: *node
+    command: sh -c "[ -d node_modules/kafkajs ] || npm install --omit=dev; node engine.js"
+    environment:
+      REDIS_URL: redis://redis:6379
+      KAFKA_BROKER: kafka:9092
+    depends_on:
+      kafka:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: "no"
+
+  kafka-notifier:
+    <<: *node
+    command: sh -c "[ -d node_modules/kafkajs ] || npm install --omit=dev; node notifier.js"
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-alerts_user}:${POSTGRES_PASSWORD:-alerts_pass}@postgres:5432/${POSTGRES_DB:-alerts_db}
+      KAFKA_BROKER: kafka:9092
+    depends_on:
+      kafka:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+    restart: unless-stopped
