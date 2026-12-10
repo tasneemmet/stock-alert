@@ -1,10 +1,7 @@
 
 const Redis = require("ioredis");
 
-const redis = new Redis({
-  host: "127.0.0.1",
-  port: 6379,
-});
+const redis = new Redis(process.env.REDIS_URL || "redis://127.0.0.1:6379");
 
 const STREAM_NAME = "prices";
 const TRIGGERS_STREAM = "triggers";
@@ -15,7 +12,7 @@ const PUBLISH_TRIGGER_SCRIPT = `
   local user_id = redis.call("HGET", KEYS[3], "user_id")
 
   if not user_id then
-    return redis.error_reply("Missing user_id for alert: " .. ARGV[1])
+    return "ERR_NO_USER"
   end
 
   if redis.call("ZREM", KEYS[1], ARGV[1]) == 1 then
@@ -49,21 +46,28 @@ async function matchZsetAlerts(symbol, currentPrice, priceTs) {
   let sent = 0;
 
   for (const alert of matches) {
-    const result = await redis.eval(
-      PUBLISH_TRIGGER_SCRIPT,
-      3,
-      alert.key,
-      TRIGGERS_STREAM,
-      `alert:${alert.id}`,
-      alert.id,
-      symbol,
-      String(currentPrice),
-      String(priceTs)
-    );
+    try {
+      const result = await redis.eval(
+        PUBLISH_TRIGGER_SCRIPT,
+        3,
+        alert.key,
+        TRIGGERS_STREAM,
+        `alert:${alert.id}`,
+        alert.id,
+        symbol,
+        String(currentPrice),
+        String(priceTs)
+      );
 
-    if (result) {
-      sent++;
-      console.log(`TRIGGER CREATED | Alert: ${alert.id}`);
+      if (result === "ERR_NO_USER") {
+        console.warn(`SKIPPED | Alert ${alert.id} has no alert:{id} hash (user_id missing)`);
+      } else if (result) {
+        sent++;
+        console.log(`TRIGGER CREATED | Alert: ${alert.id}`);
+      }
+    } catch (error) {
+      // one bad alert must not block the others at this price
+      console.error(`Alert ${alert.id} failed:`, error.message);
     }
   }
 

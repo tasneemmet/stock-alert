@@ -541,3 +541,15 @@ The target system is designed for:
 - 5 million users.
 - Approximately one price update per second per stock.
 - Notification delivery in less than one second after a price threshold is crossed.
+
+## End-to-End Test
+
+Alert created through the API (201), price 105 published for a target of 100, alert marked `triggered` and notification marked `sent`.
+
+## T3: Replayed Trigger Events
+
+The same trigger was replayed repeatedly for one alert. Notifications stored for that alert: 1.
+
+## Notification Latency
+
+Single end-to-end sample: 109 ms from price publish to notification (target: under 1 second). This was measured without load.

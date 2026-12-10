@@ -1,0 +1,133 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: alerts_postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-alerts_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-alerts_pass}
+      POSTGRES_DB: ${POSTGRES_DB:-alerts_db}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-alerts_user} -d ${POSTGRES_DB:-alerts_db}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    container_name: alerts_redis
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: alerts_api
+    working_dir: /app/api
+    volumes:
+      - ./:/app
+    environment:
+      APP_ENV: local
+      DB_CONNECTION: pgsql
+      DB_URL: postgres://${POSTGRES_USER:-alerts_user}:${POSTGRES_PASSWORD:-alerts_pass}@postgres:5432/${POSTGRES_DB:-alerts_db}
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      REDIS_PREFIX: ""
+    ports:
+      - "8000:8000"
+    command: >
+      sh -c "
+      if [ ! -d vendor ] && [ -f composer.json ]; then composer install --no-interaction --prefer-dist; fi &&
+      php artisan migrate --force || true;
+      php artisan serve --host=0.0.0.0 --port=8000 &
+      php artisan outbox:work"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  engine:
+    image: node:20-alpine
+    container_name: alerts_engine
+    working_dir: /app
+    volumes:
+      - ./:/app
+    environment:
+      MATCH_MODE: ${MATCH_MODE:-zset}
+      REDIS_URL: redis://redis:6379
+      DATABASE_URL: postgres://${POSTGRES_USER:-alerts_user}:${POSTGRES_PASSWORD:-alerts_pass}@postgres:5432/${POSTGRES_DB:-alerts_db}
+    command: >
+      sh -c "
+      if [ -f /app/price-engine/matching-engine.js ]; then
+        cd /app/price-engine && ( [ ! -f package.json ] || npm install --omit=dev ) && node matching-engine.js;
+      elif [ -f /app/engine/index.js ]; then
+        cd /app/engine && npm install --omit=dev && node index.js;
+      else
+        echo '[ENGINE] Waiting for engine script...';
+        sleep 3600;
+      fi"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  notifier:
+    build:
+      context: ./notifier
+    container_name: alerts_notifier
+    environment:
+      MATCH_MODE: ${MATCH_MODE:-zset}
+      REDIS_URL: redis://redis:6379
+      DATABASE_URL: postgres://${POSTGRES_USER:-alerts_user}:${POSTGRES_PASSWORD:-alerts_pass}@postgres:5432/${POSTGRES_DB:-alerts_db}
+      TRIGGERS_STREAM: triggers
+      TRIGGERS_GROUP: notifier_group
+      TRIGGERS_CONSUMER: notifier_1
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  simulator:
+    image: node:20-alpine
+    container_name: alerts_simulator
+    profiles: ["loadtest"]
+    working_dir: /app
+    volumes:
+      - ./:/app
+    environment:
+      REDIS_URL: redis://redis:6379
+      DATABASE_URL: postgres://${POSTGRES_USER:-alerts_user}:${POSTGRES_PASSWORD:-alerts_pass}@postgres:5432/${POSTGRES_DB:-alerts_db}
+    command: >
+      sh -c "
+      if [ -f /app/simulator/index.js ]; then
+        cd /app/simulator && ( [ ! -f package.json ] || npm install --omit=dev ) && node index.js;
+      else
+        echo '[SIMULATOR] Put simulator script in simulator/index.js and run with --profile loadtest';
+      fi"
+    depends_on:
+      redis:
+        condition: service_healthy
+
+volumes:
+  postgres_data:
+  redis_data:
