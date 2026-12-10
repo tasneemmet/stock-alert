@@ -574,3 +574,13 @@ The outbox rows are published to the Kafka topic `alerts.created` and a consumer
 The Kafka bridge was tested with one alert end to end.
 
     docker compose -f docker-compose.yml -f docker-compose.kafka.yml up -d --scale outbox=0
+
+## Kafka bonus: B1, B2, B4, B5
+
+- B1: topic `prices` with 12 partitions (key = symbol), the matching engine runs as a consumer group.
+- B2: the engine publishes to `alerts.triggered`, a notification service consumes it.
+- B4: offsets are committed after the notification is stored, failures go to `alerts.dlq`, consumer lag is shown with `kafka-consumer-groups.sh`.
+- B5: two engine instances run in one group. After one was killed, the other took over all 12 partitions and alerts were still triggered.
+
+    bash kafka-up.sh
+    bash kafka-demo.sh
