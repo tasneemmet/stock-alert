@@ -35,6 +35,10 @@ The API supports an `Idempotency-Key` to prevent duplicate alert creation when c
 
 ## T2: Matching Engine Performance Optimization
 
+### Initial Benchmark: Hash vs Sorted Set
+
+The initial benchmark compared Redis Hash and Redis Sorted Set using 100,000 alerts for the same stock symbol.
+
 ### Test Configuration
 
 - Total alerts: 100,000
@@ -82,9 +86,151 @@ This avoids scanning every alert and reduces the measured processing time.
 
 ### Conclusion
 
-Redis Sorted Sets performed significantly better than Redis Hash in the 100,000-alert benchmark, reducing the average matching time by approximately 80.57%.
+Redis Sorted Sets performed significantly better than Redis Hash in the initial 100,000-alert benchmark, reducing the average matching time by approximately 80.57%.
 
 *Note: These are local benchmark measurements, not end-to-end notification latency or sustained-load results.*
+
+---
+
+## Advanced Load Test: Hash vs Sorted Set with 100,000 Alerts
+
+An additional benchmark was implemented to compare Hash and Sorted Set matching performance under the same price update workload.
+
+Unlike the initial benchmark, this test processes multiple price updates through dedicated Redis Streams and measures matching latency, throughput, matching time utilization, and Node.js process CPU usage.
+
+### Test Configuration
+
+| Setting | Value |
+|---|---|
+| Total alerts per test | 100,000 |
+| Stock symbol | `LOAD100K` |
+| Above alerts | 50,000 |
+| Below alerts | 50,000 |
+| Target price range | 150–249 |
+| Number of price updates | 20 |
+| Price update interval | 100 ms |
+| Price update range | 190–209 |
+| Redis Stream | Dedicated stream per test mode |
+| Consumer block timeout | 10 ms |
+
+Both implementations use the same alert data and matching conditions.
+
+**Above alerts:**
+
+`currentPrice >= targetPrice`
+
+**Below alerts:**
+
+`currentPrice <= targetPrice`
+
+Both tests use the same number of alerts, the same stock symbol, the same target prices, the same Above/Below distribution, and the same sequence of price updates.
+
+### Data Structure Implementation
+
+**Hash**
+
+- Stores all alerts in one Redis Hash.
+- Uses `HGETALL` to retrieve all 100,000 alerts for each price update.
+- Parses and checks every alert.
+- Removes matched alerts using `HDEL`.
+
+**Sorted Set**
+
+- Stores Above alerts and Below alerts in separate Sorted Sets.
+- Uses `ZRANGEBYSCORE` to retrieve only alerts whose target prices satisfy the matching conditions.
+- Removes matched alerts using `ZREM`.
+
+### Advanced Benchmark Results
+
+| Metric | Redis Hash | Redis Sorted Set |
+|---|---:|---:|
+| Alerts | 100,000 | 100,000 |
+| Price updates processed | 20 | 20 |
+| Matched alerts | 60,000 | 60,000 |
+| Total execution time | 3.76 sec | 2.20 sec |
+| Throughput | 5.31 updates/sec | 9.10 updates/sec |
+| Matching Time Utilization | 96.26% | 26.76% |
+| Node.js process CPU usage | 70.15% | 2.14% |
+| Average latency | 205.75 ms | 31.95 ms |
+| P50 latency | 193 ms | 8 ms |
+| P95 latency | 229 ms | 58 ms |
+| P99 latency | 432 ms | 97 ms |
+
+### Latency Histogram
+
+**Hash**
+
+| Latency range | Number of updates |
+|---|---:|
+| < 10 ms | 0 |
+| 10–50 ms | 0 |
+| 50–100 ms | 0 |
+| 100–250 ms | 19 |
+| 250–500 ms | 1 |
+| 500–1000 ms | 0 |
+| >= 1000 ms | 0 |
+
+**Sorted Set**
+
+| Latency range | Number of updates |
+|---|---:|
+| < 10 ms | 10 |
+| 10–50 ms | 0 |
+| 50–100 ms | 10 |
+| 100–250 ms | 0 |
+| 250–500 ms | 0 |
+| 500–1000 ms | 0 |
+| >= 1000 ms | 0 |
+
+### Performance Analysis
+
+The Sorted Set implementation achieved better performance in this benchmark.
+
+- **Throughput:** Sorted Set processed approximately 1.71 times more price updates per second.
+- **Average latency:** Sorted Set reduced average latency by approximately 84.5%.
+- **P50 latency:** Sorted Set achieved 8 ms compared with 193 ms for Hash.
+- **P95 latency:** Sorted Set achieved 58 ms compared with 229 ms for Hash.
+- **P99 latency:** Sorted Set achieved 97 ms compared with 432 ms for Hash.
+- **Matching Time Utilization:** Sorted Set spent 26.76% of elapsed test time in matching and acknowledgement, compared with 96.26% for Hash.
+- **Process CPU usage:** The Node.js process used 2.14% CPU with Sorted Set compared with 70.15% with Hash.
+
+Hash retrieves and checks all alert records for every price update.
+
+Sorted Set uses score-range queries to retrieve only alerts whose target prices satisfy the matching conditions. This reduces the amount of data that needs to be examined.
+
+### Utilization Metrics
+
+Two different utilization measurements are reported:
+
+- **Matching Time Utilization:** Percentage of elapsed test time spent executing the matching operation and acknowledging the processed price message (`XACK`).
+- **Process CPU usage:** CPU time consumed by the Node.js process relative to elapsed wall-clock time.
+
+These metrics are not interchangeable. Matching Time Utilization measures the time spent in the measured matching-and-acknowledgement section, while process CPU usage estimates CPU consumption by the Node.js process.
+
+### Conclusion
+
+For this 100,000-alert, single-symbol benchmark with 20 price updates, Redis Sorted Set outperformed Redis Hash.
+
+It achieved approximately 1.71 times higher throughput and reduced average latency by approximately 84.5%.
+
+Sorted Set also required substantially less measured matching time and Node.js process CPU time in this test.
+
+The results support using Redis Sorted Sets for efficient price-based alert matching when alerts need to be retrieved according to target-price ranges.
+
+### Test Limitations
+
+- Both implementations used the same alert count, stock symbol, target prices, directions, and price update sequence.
+- The test used one stock symbol with 100,000 alerts.
+- The test processed 20 price updates rather than a sustained high-volume workload.
+- The latency measurement includes Redis Stream message waiting and matching execution time.
+- Matching Time Utilization includes the matching operation and `XACK`, but excludes waiting inside `XREADGROUP`.
+- Process CPU usage measures the Node.js process, not the entire machine or Redis server.
+- Notification delivery and PostgreSQL updates were not included in this benchmark.
+- Results are local measurements and do not guarantee production performance.
+
+*Note: This advanced benchmark is separate from the initial five-run direct matching benchmark above. The two benchmarks use different test configurations and should be interpreted independently.*
+
+---
 
 ## Matching Engine Load Test: Redis Pipelining
 
@@ -175,6 +321,8 @@ At the 5,000 updates/sec target, the test achieved approximately 4,864 processed
 - The maximum latency at the 5,000 updates/sec test exceeded one second.
 
 *Note: These are local measurements. Performance may vary depending on machine resources, Redis configuration, and workload.*
+
+---
 
 ## Actual Matching and Trigger Publishing Test
 
@@ -358,7 +506,8 @@ The following tests are still required to validate the complete system:
 |---|---|
 | Redis outage recovery using transactional outbox | Implemented and tested |
 | Client retry with Idempotency-Key | Tested |
-| Hash vs Sorted Set benchmark with 100,000 alerts | Tested |
+| Initial Hash vs Sorted Set benchmark with 100,000 alerts | Tested |
+| Advanced Hash vs Sorted Set benchmark with 100,000 alerts and 20 price updates | Tested |
 | Redis duplicate lock test (10 attempts) | Tested |
 | Isolated Sorted Set load test with Redis Pipelining | Tested |
 | Isolated Matching Engine alert detection and trigger publishing | Tested |
