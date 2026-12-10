@@ -544,7 +544,22 @@ The target system is designed for:
 
 ## End-to-End Test
 
-Alert created through the API (201), price 105 published for a target of 100, alert marked `triggered` and notification marked `sent`.
+Run from a clean state:
+
+```bash
+docker compose down -v
+docker compose up -d --build
+```
+
+Flow verified: `POST /api/alerts` → outbox worker → Redis → matching engine → `triggers` stream → notifier → `notifications` table.
+
+| Check | Result |
+|---|---|
+| Alert created through the API | 201 |
+| Price 105 published for a target of 100 | alert marked `triggered`, notification marked `sent` |
+| Second price (106) for the same alert | no duplicate notification (`count = 1`) |
+| Trigger → notification latency | ~92–99 ms |
+| `user_id` carried through the whole flow | correct |
 
 ## T3: Replayed Trigger Events
 
